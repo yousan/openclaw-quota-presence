@@ -16,7 +16,14 @@ export function windowOf(label) {
   const s = String(label ?? "").trim();
   if (/five[\s-]*hours?/i.test(s)) return "5h";
   const hours = /^(\d+)\s*h(?:ours?)?$/i.exec(s);
-  if (hours) return `${Number(hours[1])}h`;
+  if (hours) {
+    // One id per window however the source labels it: OpenClaw's Codex fetcher
+    // labels a weekly primary window "168h".
+    const n = Number(hours[1]);
+    if (n === 168) return "week";
+    if (n === 24) return "day";
+    return `${n}h`;
+  }
   if (/week/i.test(s)) return "week";
   if (/\bday\b|daily/i.test(s)) return "day";
   if (/month/i.test(s)) return "month";

@@ -55,6 +55,8 @@ test("window and group ids", () => {
   assert.equal(windowOf("Five Hour Limit Remaining"), "5h");
   assert.equal(windowOf("5h"), "5h");
   assert.equal(windowOf("3h"), "3h");
+  assert.equal(windowOf("168h"), "week"); // OpenClaw's Codex fetcher, weekly primary window
+  assert.equal(windowOf("24h"), "day");
   assert.equal(windowOf("Week"), "week");
   assert.equal(windowOf("Weekly Limit Remaining"), "week");
   assert.equal(windowOf("Day"), "day");
