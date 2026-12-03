@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { createAgyFetcher } from "../src/agy.js";
 import { createClaudeFetcher } from "../src/claude.js";
-import { applyFooter, footerPattern } from "../src/footer.js";
+import { applyFooter, footerJoin, footerPattern } from "../src/footer.js";
 import { loadUsageFunction } from "../src/host.js";
 import { normalizeUsageSummary, usageSummaryErrors } from "../src/quota.js";
 import { createQuotaPresence } from "../src/service.js";
@@ -83,7 +83,10 @@ export function footerHook(running, footer = {}, event, ctx) {
   const opts = { ...footerDisplay(footer), template: footer.template ?? "-# {items}", maxLength: footer.maxLength ?? 300 };
   // Nothing fetched yet (or all of it stale): no line of question marks.
   if (!running.renderWith({ ...opts, missingTemplate: false })) return;
-  const content = applyFooter(event?.content, running.renderWith(opts), footerPattern({ ...running.config, ...opts }));
+  const display = { ...running.config, ...opts };
+  // footer.joinAfter: put the line at the end of a matching last line (e.g. OpenClaw's /usage line).
+  const join = footerJoin({ ...display, joinAfter: footer.joinAfter, joinSeparator: footer.joinSeparator });
+  const content = applyFooter(event?.content, running.renderWith(opts), footerPattern(display), join);
   return content === undefined ? undefined : { content };
 }
 

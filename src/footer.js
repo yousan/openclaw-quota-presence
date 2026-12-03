@@ -62,16 +62,53 @@ function dateRegex(format) {
  * nothing to add to (empty, media only, NO_REPLY, a reasoning quote, only a
  * footer), or an unclosed code fence the line would land inside.
  * Footer lines already at the end are replaced, so applying it twice changes nothing.
+ *
+ * `join` (optional, from footerJoin()): when the last line matches `join.match`,
+ * the line goes at the end of it (after `join.separator`, without its leading
+ * "-# ") instead of on a line of its own; a footer joined there earlier is
+ * replaced first (`join.suffix`).
  */
-export function applyFooter(content, line, pattern) {
+export function applyFooter(content, line, pattern, join) {
   if (!line || typeof content !== "string" || !content.trim()) return;
   if (SILENT.test(content) || REASONING.test(content)) return;
   const lines = content.replace(/\s+$/, "").split("\n");
   while (lines.length && (!lines.at(-1).trim() || pattern?.test(lines.at(-1).trim()))) lines.pop();
   if (!lines.length) return;
   if (lines.filter((l) => FENCE.test(l)).length % 2) return;
+  if (join?.match) {
+    const last = lines.at(-1).replace(/\s+$/, "");
+    const base = join.suffix ? last.replace(join.suffix, "") : last;
+    if (join.match.test(base.trim())) {
+      lines[lines.length - 1] = `${base}${join.separator}${line.replace(LEADING_SMALL, "")}`;
+      const joined = lines.join("\n");
+      return joined === content ? undefined : joined;
+    }
+  }
   const next = `${lines.join("\n")}\n${line}`;
   return next === content ? undefined : next;
+}
+
+const LEADING_SMALL = /^\s*-#\s*/;
+
+/**
+ * The `join` argument of applyFooter() for footer.joinAfter / footer.joinSeparator,
+ * or undefined when joinAfter is unset or not a valid regex.
+ * @param {object} opts  the same display options as footerPattern(), plus joinAfter, joinSeparator
+ */
+export function footerJoin(opts = {}) {
+  if (typeof opts.joinAfter !== "string" || !opts.joinAfter) return;
+  let match;
+  try {
+    match = new RegExp(opts.joinAfter);
+  } catch {
+    return;
+  }
+  const separator = typeof opts.joinSeparator === "string" ? opts.joinSeparator : " | ";
+  // The footer as joined: the template without its leading "-# ", at the end of the line.
+  const template = String(opts.template ?? "-# {items}").replace(LEADING_SMALL, "");
+  const whole = footerPattern({ ...opts, template }).source; // ^…$
+  const suffix = new RegExp(`${escape(separator)}${whole.slice(1, -1)}$`);
+  return { match, separator, suffix };
 }
 
 /** A template as a regex: literal text escaped, {name} replaced by vars[name] (unknown names stay literal, as fill() leaves them). */

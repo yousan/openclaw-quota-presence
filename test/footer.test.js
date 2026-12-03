@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { footerHook } from "../openclaw/index.js";
 import { resolvePluginConfig } from "../openclaw/config.js";
-import { applyFooter, footerPattern } from "../src/footer.js";
+import { applyFooter, footerJoin, footerPattern } from "../src/footer.js";
 import { createQuotaPresence } from "../src/service.js";
 import { normalizeUsageSummary, parseAgyUsage } from "../src/quota.js";
 import { AGY_TSV, EXAMPLE_ITEMS, USAGE_SUMMARY } from "./fixtures.js";
@@ -107,4 +107,33 @@ test("footerHook: nothing before the first fetch, or when every source is stale"
   assert.equal(footerHook(null, {}, { content: "hello" }, discord), undefined, "service not running (between reload stop/start)");
   const { running } = await service([...EXAMPLE_ITEMS, { label: "Nope", source: "usage:none" }]);
   assert.deepEqual(footerHook(running, {}, { content: "hi" }, discord), { content: `hi\n${LINE} | Nope ?` }, "some data: missing items show as ?");
+});
+
+test("joinAfter: the line goes at the end of a matching last line, once", () => {
+  const join = footerJoin({ items: EXAMPLE_ITEMS, joinAfter: "^-# context" });
+  const usage = "Answer\n-# context 74% (296k / 400k) | Opus 5.5";
+  const joined = applyFooter(usage, LINE, P, join);
+  assert.equal(joined, `${usage} | Argon 55% | GPT 84% | Opus 88%`);
+  assert.equal(applyFooter(joined, LINE, P, join), undefined, "applying twice changes nothing");
+  assert.equal(
+    applyFooter(joined, "-# Argon 1% | GPT 2% | Opus ?", P, join),
+    `${usage} | Argon 1% | GPT 2% | Opus ?`,
+    "new numbers replace the joined part instead of stacking",
+  );
+  assert.equal(applyFooter("Answer\n-# 注: 進捗 50%", LINE, P, join), `Answer\n-# 注: 進捗 50%\n${LINE}`, "a line that does not match: a line of its own, as before");
+  assert.equal(applyFooter(`${usage}\n${LINE}`, LINE, P, join), joined, "a separate footer line from before is folded into the joined one");
+  const dash = footerJoin({ items: EXAMPLE_ITEMS, joinAfter: "^-# context", joinSeparator: " — " });
+  assert.equal(applyFooter(usage, LINE, P, dash), `${usage} — Argon 55% | GPT 84% | Opus 88%`);
+  assert.equal(footerJoin({ items: EXAMPLE_ITEMS, joinAfter: "(" }), undefined, "an invalid regex: no joining");
+  assert.equal(footerJoin({ items: EXAMPLE_ITEMS }), undefined);
+});
+
+test("footerHook: footer.joinAfter joins onto OpenClaw's /usage line", async () => {
+  const { running } = await service();
+  const footer = { joinAfter: "^-# context" };
+  assert.deepEqual(
+    footerHook(running, footer, { content: "hi\n-# context 10% | Opus 5.5" }, discord),
+    { content: "hi\n-# context 10% | Opus 5.5 | Argon 55% | GPT 84% | Opus 88%" },
+  );
+  assert.deepEqual(footerHook(running, footer, { content: "hi" }, discord), { content: `hi\n${LINE}` }, "no /usage line: as before");
 });
