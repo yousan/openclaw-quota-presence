@@ -2,7 +2,7 @@
   "id": "quota-presence",
   "name": "Quota Presence",
   "description": "Writes how much quota is left on each AI provider as one status line (status.json) for the bot's Discord custom status. Reads agy /usage, OpenClaw's provider usage and, if enabled, Claude Code's own plan usage; no model calls.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "categories": [
     "data-analytics",
     "infrastructure"
@@ -388,6 +388,14 @@
           },
           "staleMark": {
             "type": "string"
+          },
+          "joinAfter": {
+            "type": "string",
+            "description": "Regex source. When the message's last line matches it (e.g. \"^-# \" for OpenClaw's /usage line), the footer is added at the end of that line instead of on a new line."
+          },
+          "joinSeparator": {
+            "type": "string",
+            "description": "Between the joined line and the footer (default \" | \")."
           }
         }
       },

@@ -319,6 +319,19 @@ Here is the answer…
 - After changing the footer's items or templates, a footer in the old format
   is no longer recognised; an older message re-edited later may end up with
   both lines.
+- `joinAfter` (a regex source) puts the status at the end of the message's last
+  line when that line matches, instead of on a line of its own — e.g. after
+  OpenClaw's `/usage full` line (`messages.responseUsage`, `messages.usageTemplate`),
+  so both fit on one small line. `joinSeparator` goes between them (default
+  `" | "`); the footer's leading `-# ` is dropped. A status joined there earlier
+  is replaced, so it stays idempotent. A last line that does not match gets the
+  usual separate line.
+
+  ```jsonc
+  "footer": { "enabled": true, "joinAfter": "^-# context" }
+  // Answer…
+  // -# context 74% (296k / 400k) | Opus 5.5 | GPT 84% | Claude 1w 26% ↻12/4 17:00
+  ```
 
 #### Effect on streaming (OpenClaw 2026.10.2)
 
