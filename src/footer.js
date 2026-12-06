@@ -67,8 +67,10 @@ function dateRegex(format) {
  * the line goes at the end of it (after `join.separator`, without its leading
  * "-# ") instead of on a line of its own; a footer joined there earlier is
  * replaced first (`join.suffix`).
+ * `context` optionally supplies a fallback line and its recognition pattern.
+ * A native joinAfter match takes precedence over this fallback.
  */
-export function applyFooter(content, line, pattern, join) {
+export function applyFooter(content, line, pattern, join, context) {
   if (!line || typeof content !== "string" || !content.trim()) return;
   if (SILENT.test(content) || REASONING.test(content)) return;
   const lines = content.replace(/\s+$/, "").split("\n");
@@ -82,6 +84,24 @@ export function applyFooter(content, line, pattern, join) {
       lines[lines.length - 1] = `${base}${join.separator}${line.replace(LEADING_SMALL, "")}`;
       const joined = lines.join("\n");
       return joined === content ? undefined : joined;
+    }
+  }
+  if (context) {
+    // Native joinAfter matches above take precedence. Otherwise replace a
+    // trailing plugin context line, including any quota suffix joined to it.
+    while (lines.length) {
+      const last = lines.at(-1).trim();
+      const base = join?.suffix ? last.replace(join.suffix, "") : last;
+      if (!context.pattern.test(base)) break;
+      lines.pop();
+      while (lines.length && (!lines.at(-1).trim() || pattern?.test(lines.at(-1).trim()))) lines.pop();
+    }
+    if (!lines.length) return;
+    lines.push(context.line);
+    if (join?.match.test(context.line)) {
+      lines[lines.length - 1] += `${join.separator}${line.replace(LEADING_SMALL, "")}`;
+      const next = lines.join("\n");
+      return next === content ? undefined : next;
     }
   }
   const next = `${lines.join("\n")}\n${line}`;
@@ -116,6 +136,10 @@ function toRegex(template, vars, trim = true) {
   const keys = Object.keys(vars);
   const marked = fill(template, Object.fromEntries(keys.map((k, i) => [k, `\u0000${i}\u0000`])));
   return escape(trim ? marked.trim() : marked).replace(/\u0000(\d+)\u0000/g, (_, i) => vars[keys[i]]);
+}
+
+export function templatePattern(template, vars) {
+  return new RegExp(`^${toRegex(template, vars)}$`);
 }
 
 function escape(s) {

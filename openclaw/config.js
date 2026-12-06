@@ -2,6 +2,7 @@
 
 import path from "node:path";
 import os from "node:os";
+import { DEFAULT_CONTEXT_TEMPLATE } from "../src/context.js";
 
 export const DEFAULTS = {
   intervalMs: 15 * 60_000,
@@ -25,7 +26,10 @@ export const DEFAULTS = {
   usage: { enabled: true, timeoutMs: 10_000 },
   // Off unless asked for: it reads Claude Code's login (see src/claude.js).
   claudeCode: { enabled: false, timeoutMs: 10_000 },
-  footer: { enabled: false, template: "-# {items}", channels: ["discord"] },
+  footer: {
+    enabled: false, template: "-# {items}", channels: ["discord"],
+    context: { enabled: false, template: DEFAULT_CONTEXT_TEMPLATE, modelLabels: {}, windowLabels: {} },
+  },
 };
 
 /**
@@ -39,7 +43,10 @@ export function resolvePluginConfig(pc = {}, { stateDir } = {}) {
     agy: { ...DEFAULTS.agy, ...(pc.agy || {}) },
     usage: { ...DEFAULTS.usage, ...(pc.usage || {}) },
     claudeCode: { ...DEFAULTS.claudeCode, ...(pc.claudeCode || {}) },
-    footer: { ...DEFAULTS.footer, ...(pc.footer || {}) },
+    footer: {
+      ...DEFAULTS.footer, ...(pc.footer || {}),
+      context: { ...DEFAULTS.footer.context, ...(pc.footer?.context || {}) },
+    },
   };
   c.intervalMs = Math.max(60_000, c.intervalMs);
   c.minUpdateIntervalMs = Math.max(0, c.minUpdateIntervalMs);
