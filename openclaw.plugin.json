@@ -2,7 +2,7 @@
   "id": "quota-presence",
   "name": "Quota Presence",
   "description": "Writes how much quota is left on each AI provider as one status line (status.json) for the bot's Discord custom status. Reads agy /usage, OpenClaw's provider usage and, if enabled, Claude Code's own plan usage; no model calls.",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "categories": [
     "data-analytics",
     "infrastructure"
@@ -396,6 +396,36 @@
           "joinSeparator": {
             "type": "string",
             "description": "Between the joined line and the footer (default \" | \")."
+          },
+          "context": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Optional session context from llm_output. Requires hooks.allowConversationAccess; retained in memory for 24 hours, up to 500 sessions.",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": false
+              },
+              "template": {
+                "type": "string",
+                "default": "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}",
+                "description": "Context line without the -# prefix. Placeholders: {used}, {window}, {pct}, {model}."
+              },
+              "modelLabels": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Model id to display label; unlisted ids are shown as is."
+              },
+              "windowLabels": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Model id to window label; otherwise formats contextWindowReferenceTokens or the budget (e.g. 1M, 400k)."
+              }
+            }
           }
         }
       },

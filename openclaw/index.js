@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { createAgyFetcher } from "../src/agy.js";
 import { createClaudeFetcher } from "../src/claude.js";
+import { createContextCache, contextPattern, renderContext } from "../src/context.js";
 import { applyFooter, footerJoin, footerPattern } from "../src/footer.js";
 import { loadUsageFunction } from "../src/host.js";
 import { normalizeUsageSummary, usageSummaryErrors } from "../src/quota.js";
@@ -28,6 +29,9 @@ export default {
     if (api.registrationMode && api.registrationMode !== "full") return;
     const pc = api.pluginConfig || {};
     let running = null;
+    // Like agent_end, llm_output requires hooks.allowConversationAccess.
+    const contexts = pc.footer?.enabled && pc.footer?.context?.enabled ? createContextCache() : undefined;
+    if (contexts) api.on?.("llm_output", (event, ctx) => contexts.record(event, ctx));
 
     api.registerService({
       id: PLUGIN_ID,
@@ -67,13 +71,13 @@ export default {
     // checked per message). Read at registration, so changing footer.enabled
     // takes `openclaw plugins reload quota-presence`.
     if (pc.footer?.enabled) {
-      api.on?.("message_sending", (event, ctx) => footerHook(running, pc.footer, event, ctx));
+      api.on?.("message_sending", (event, ctx) => footerHook(running, pc.footer, event, ctx, contexts));
     }
   },
 };
 
 /** message_sending: add the status as a small "-#" line under each reply, once. */
-export function footerHook(running, footer = {}, event, ctx) {
+export function footerHook(running, footer = {}, event, ctx, contexts) {
   const channels = footer.channels ?? ["discord"];
   if (!running) return;
   if (channels.length && !channels.includes(ctx?.channelId)) return;
@@ -86,7 +90,9 @@ export function footerHook(running, footer = {}, event, ctx) {
   const display = { ...running.config, ...opts };
   // footer.joinAfter: put the line at the end of a matching last line (e.g. OpenClaw's /usage line).
   const join = footerJoin({ ...display, joinAfter: footer.joinAfter, joinSeparator: footer.joinSeparator });
-  const content = applyFooter(event?.content, running.renderWith(opts), footerPattern(display), join);
+  const entry = footer.context?.enabled ? contexts?.get(ctx?.sessionKey) : undefined;
+  const context = entry ? { line: renderContext(entry, footer.context), pattern: contextPattern(footer.context) } : undefined;
+  const content = applyFooter(event?.content, running.renderWith(opts), footerPattern(display), join, context);
   return content === undefined ? undefined : { content };
 }
 

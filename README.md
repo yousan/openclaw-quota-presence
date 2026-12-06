@@ -333,6 +333,74 @@ Here is the answer…
   // -# context 74% (296k / 400k) | Opus 5.5 | GPT 84% | Claude 1w 26% ↻12/4 17:00
   ```
 
+#### Context usage for message-tool sends (0.8.0)
+
+OpenClaw 2026.10.6 adds its own usage line to final interactive replies, but
+not to progress notes or reports sent with the message tool. Opt in to a
+session context fallback with `footer.context.enabled` (default `false`):
+
+```jsonc
+"footer": {
+  "enabled": true,
+  "joinAfter": "^-# 🧠",
+  "joinSeparator": " | ",
+  "context": {
+    "enabled": true,
+    "template": "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}",
+    "modelLabels": { "claude-opus-5-5": "Opus 5.5" },
+    "windowLabels": { "claude-opus-5-5": "1M" }
+  }
+}
+// Progress report…
+// -# 🧠 272k/1M 🗜️68% ┃ 🤖 Opus 5.5 | Claude 92%
+```
+
+The example model id must match the id emitted by your runtime. Both label
+maps default to `{}` and are keyed by **model id**; `footer.context.windowLabels`
+is separate from the quota-window names in `footer.windowLabels`.
+
+| placeholder | value |
+|---|---|
+| `{used}` | Positive `contextUsedTokens`, otherwise the last call's `input + cacheRead + cacheWrite`; formatted like OpenClaw's `num` verb (`272000` → `272k`, `9500` → `9.5k`) |
+| `{window}` | `windowLabels[model]`, otherwise compact `contextWindowReferenceTokens` (falling back to `contextTokenBudget`), e.g. `1M` or `400k` |
+| `{pct}` | `round(used / contextTokenBudget * 100)`; the budget can differ from the displayed reference window |
+| `{model}` | `modelLabels[model]`, otherwise the model id as received |
+
+- The template excludes the `-# ` prefix; the plugin adds it. Set `joinAfter`
+  to match both your native usage line and this template to join quota onto
+  that line. Without a matching `joinAfter`, quota stays on a separate line.
+- The latest usable `llm_output` is cached by **exact `ctx.sessionKey`**, in
+  memory only, for up to 500 sessions and 24 hours. Updating a session moves
+  it to the newest position; overflow evicts the oldest update. Expired
+  entries are pruned on reads and writes. Unusable output clears that
+  session's previous entry. There is no runId, sessionId, or channel fallback.
+- `llm_output` is registered only when both footer flags are enabled. Like
+  `agent_end`, it requires
+  `plugins.entries.quota-presence.hooks.allowConversationAccess: true`.
+  Changing either enabled flag requires a plugin reload by the operator.
+- If the last non-quota line matches `joinAfter`, it is treated as OpenClaw's
+  own usage line and kept; only its quota suffix is replaced. Otherwise a
+  trailing context line matching the configured template is replaced before
+  adding the new context and quota. Reapplying the hook does not stack lines.
+- No matching fresh session entry means the existing quota-only behavior.
+  The existing channel/account filters, message exclusions, and requirement
+  for usable cached quota still apply. Sending never fetches usage.
+- On the CLI runtime, `llm_output` is emitted after a run produces assistant
+  text. Progress sent earlier can only use a previous cached output for the
+  same session; a fresh session has none. This is a snapshot, not a live
+  token counter.
+
+**Isolated cron limitation (checked against installed OpenClaw 2026.10.6):**
+the run's `llm_output` uses a key ending in `:run:<sessionId>`, but ordinary
+Discord message-tool sends use the destination conversation's route key for
+`message_sending`. Direct final `announce` delivery also supplies a session
+key, normally the destination conversation key, not the isolated run key.
+The footer therefore cannot reliably show that cron run's context: it can
+show a cached snapshot for the destination session, or quota alone when
+there is none. No OpenClaw changes or session remapping are made here. See
+[the source trace](docs/openclaw-2026.10.6-context-routing.md) for file:line
+references and exceptions.
+
 #### Effect on streaming (OpenClaw 2026.10.2)
 
 `@openclaw/discord` checks, for every inbound message, whether any plugin has a

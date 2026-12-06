@@ -92,6 +92,14 @@ test("hooks are registered only as configured; nothing outside full registration
   const on = fakeApi({ footer: { enabled: true } }, "/x");
   plugin.register(on.api);
   assert.deepEqual(Object.keys(on.hooks).sort(), ["agent_end", "message_sending"]);
+  for (const footer of [{ context: { enabled: true } }, { enabled: false, context: { enabled: true } }, { enabled: true, context: { enabled: false } }]) {
+    const api = fakeApi({ footer }, "/x");
+    plugin.register(api.api);
+    assert.equal(api.hooks.llm_output, undefined);
+  }
+  const context = fakeApi({ footer: { enabled: true, context: { enabled: true } } }, "/x");
+  plugin.register(context.api);
+  assert.equal(typeof context.hooks.llm_output, "function");
   const disc = fakeApi({}, "/x");
   disc.api.registrationMode = "tool-discovery";
   plugin.register(disc.api);
@@ -117,6 +125,8 @@ test("config defaults", () => {
   assert.equal(c.minUpdateIntervalMs, 120_000);
   assert.equal(c.items, "auto");
   assert.equal(c.footer.enabled, false);
+  assert.equal(c.footer.context.enabled, false);
+  assert.equal(resolvePluginConfig({ footer: { context: { enabled: true } } }, { stateDir: "/s" }).footer.context.template, "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}");
   assert.equal(c.statusFile, "/s/quota-presence/status.json");
   assert.equal(resolvePluginConfig({ statusFile: "/elsewhere/s.json" }, { stateDir: "/s" }).statusFile, "/elsewhere/s.json");
   assert.equal(c.agy.lockFile, "/s/quota-presence/agy.lock");
@@ -148,9 +158,34 @@ test("the manifest's configSchema covers every config key", async () => {
   for (const k of Object.keys(DEFAULTS.agy)) assert.ok(k in props.agy.properties, `agy.${k}`);
   for (const k of Object.keys(DEFAULTS.usage)) assert.ok(k in props.usage.properties, `usage.${k}`);
   for (const k of Object.keys(DEFAULTS.footer)) assert.ok(k in props.footer.properties, `footer.${k}`);
+  const contextSchema = props.footer.properties.context;
+  for (const k of Object.keys(DEFAULTS.footer.context)) assert.ok(k in contextSchema.properties, `footer.context.${k}`);
+  assert.equal(props.footer.additionalProperties, false);
+  assert.equal(contextSchema.additionalProperties, false);
+  assert.equal(contextSchema.properties.enabled.default, false);
+  assert.equal(contextSchema.properties.template.default, DEFAULTS.footer.context.template);
+  for (const k of ["modelLabels", "windowLabels"]) assert.deepEqual(contextSchema.properties[k].additionalProperties, { type: "string" });
   for (const k of [...Object.keys(DEFAULTS.claudeCode), "credentialsFile"]) assert.ok(k in props.claudeCode.properties, `claudeCode.${k}`);
   assert.ok("markStaleAfterMs" in props);
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url)));
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.id, plugin.id);
+});
+
+test("registered llm_output feeds the message_sending hook for the same session only", async (t) => {
+  const w = world();
+  const { api, services, hooks } = fakeApi({
+    agy: { command: w.agy }, usage: { enabled: false }, startDelayMs: 0,
+    footer: { enabled: true, joinAfter: "^-# 🧠", context: { enabled: true } },
+  }, w.dir);
+  plugin.register(api);
+  t.after(async () => { await services[0].stop(); fs.rmSync(w.dir, { recursive: true, force: true }); });
+  await services[0].start({});
+  await waitFor(() => fs.existsSync(path.join(w.dir, "quota-presence", "status.json")));
+  const ctx = { channelId: "discord", sessionKey: "agent:test:session" };
+  hooks.llm_output({ model: "test-model", contextTokenBudget: 400_000, usage: { input: 9500 } }, ctx);
+  const result = hooks.message_sending({ content: "Progress" }, ctx);
+  assert.match(result.content, /^Progress\n-# 🧠 9\.5k\/400k 🗜️2% ┃ 🤖 test-model \| /);
+  assert.equal(hooks.message_sending({ content: result.content }, ctx), undefined);
+  assert.ok(!hooks.message_sending({ content: "Progress" }, { ...ctx, sessionKey: "other" }).content.includes("🧠"));
 });
