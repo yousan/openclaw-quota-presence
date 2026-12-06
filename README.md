@@ -333,7 +333,7 @@ Here is the answer…
   // -# context 74% (296k / 400k) | Opus 5.5 | GPT 84% | Claude 1w 26% ↻12/4 17:00
   ```
 
-#### Context usage for message-tool sends (0.8.0)
+#### Context usage for message-tool sends (0.9.0)
 
 OpenClaw 2026.10.6 adds its own usage line to final interactive replies, but
 not to progress notes or reports sent with the message tool. Opt in to a
@@ -346,7 +346,8 @@ session context fallback with `footer.context.enabled` (default `false`):
   "joinSeparator": " | ",
   "context": {
     "enabled": true,
-    "template": "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}",
+    "template": "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}{fallback}",
+    "fallbackText": "",
     "modelLabels": { "claude-opus-5-5": "Opus 5.5" },
     "windowLabels": { "claude-opus-5-5": "1M" }
   }
@@ -365,17 +366,26 @@ is separate from the quota-window names in `footer.windowLabels`.
 | `{window}` | `windowLabels[model]`, otherwise compact `contextWindowReferenceTokens` (falling back to `contextTokenBudget`), e.g. `1M` or `400k` |
 | `{pct}` | `round(used / contextTokenBudget * 100)`; the budget can differ from the displayed reference window |
 | `{model}` | `modelLabels[model]`, otherwise the model id as received |
+| `{fallback}` | `fallbackText` only when authoritative final-reply metadata confirms fallback for this output's run; otherwise empty. `fallbackText` defaults to `""` and is inserted verbatim, including any leading space |
 
 - The template excludes the `-# ` prefix; the plugin adds it. Set `joinAfter`
   to match both your native usage line and this template to join quota onto
   that line. Without a matching `joinAfter`, quota stays on a separate line.
-- The latest usable `llm_output` is cached by **exact `ctx.sessionKey`**, in
-  memory only, for up to 500 sessions and 24 hours. Updating a session moves
-  it to the newest position; overflow evicts the oldest update. Expired
-  entries are pruned on reads and writes. Unusable output clears that
-  session's previous entry. There is no runId, sessionId, or channel fallback.
-- `llm_output` is registered only when both footer flags are enabled. Like
-  `agent_end`, it requires
+- The latest usable `llm_output` is cached by exact execution `sessionKey`.
+  `llm_input` records **runId → execution sessionKey** before execution;
+  `llm_output` also refreshes that mapping. When `message_sending.ctx.runId`
+  has a mapping, only that execution session's snapshot is used. Missing or
+  expired usage for a known execution never falls back to the destination.
+  Without a runId or a retained mapping, lookup uses `ctx.sessionKey` as in
+  0.8.0. Neither sessionId nor channel is used to guess a run.
+- Session snapshots and run mappings are separate in-memory caches, each
+  bounded to 500 entries and 24 hours. Updating moves an entry to the newest
+  position; overflow evicts the oldest update. Reads/writes prune expiry,
+  and reads do not extend retention. Unusable output clears the session's
+  previous snapshot while retaining run attribution.
+- `llm_input`, `llm_output`, and a read-only `reply_payload_sending` observer
+  are registered only when both footer flags are enabled. Like `agent_end`,
+  the LLM hooks require
   `plugins.entries.quota-presence.hooks.allowConversationAccess: true`.
   Changing either enabled flag requires a plugin reload by the operator.
 - If the last non-quota line matches `joinAfter`, it is treated as OpenClaw's
@@ -395,11 +405,84 @@ the run's `llm_output` uses a key ending in `:run:<sessionId>`, but ordinary
 Discord message-tool sends use the destination conversation's route key for
 `message_sending`. Direct final `announce` delivery also supplies a session
 key, normally the destination conversation key, not the isolated run key.
-The footer therefore cannot reliably show that cron run's context: it can
-show a cached snapshot for the destination session, or quota alone when
-there is none. No OpenClaw changes or session remapping are made here. See
+In this installed build, the direct message-sending path also omits `runId`
+unless a group dispatch context supplies it. Consequently, the compatibility
+lookup can still show a cached destination snapshot, or quota alone when
+there is none. A known run mapping prevents this mix-up, but this plugin
+cannot guarantee execution attribution for sends that carry no run identity.
+Direct final announce does not expose the isolated run's output via runId.
+No OpenClaw changes or guessed session remapping are made here. See
 [the source trace](docs/openclaw-2026.10.6-context-routing.md) for file:line
 references and exceptions.
+
+#### Generate all usage lines in the plugin
+
+The operator can disable OpenClaw's native line for Discord while keeping
+plugin-generated context and quota enabled. In the host configuration, set
+the relevant channel in `messages.responseUsage` to `"off"`, preserving any
+other channel settings:
+
+```jsonc
+"messages": {
+  "responseUsage": { "discord": "off" }
+}
+```
+
+A persisted session-level `responseUsage` override takes precedence over
+this channel default; the operator must also clear or disable such overrides
+if present. This repository does not change host configuration or reload it.
+
+Keep `footer.joinAfter` unchanged when it already matches `^-# 🧠`; it also
+matches the plugin's context line. For example, the plugin configuration can
+use the following footer (provider items remain configured as before):
+
+```jsonc
+"footer": {
+  "enabled": true,
+  "template": "-# 🔋 {items}",
+  "joinAfter": "^-# 🧠",
+  "context": {
+    "enabled": true,
+    "modelLabels": { "claude-opus-5-5": "Opus 5.5" },
+    "fallbackText": " 🔁Fallback model"
+  }
+}
+// Final reply…
+// -# 🧠 272k/1M 🗜️68% ┃ 🤖 Opus 5.5 | 🔋 Claude 92%
+```
+
+The default context template ends in `{fallback}`. If you configured a
+custom template in 0.8.0, append `{fallback}` explicitly to use the marker.
+Its text is configurable; leave `fallbackText` empty to hide it.
+
+The fallback marker uses `reply_payload_sending.usageState.fallbackUsed`,
+the same authoritative flag that feeds OpenClaw's `model.is_fallback`, only
+when it matches the cached output's runId. `llm_output` itself has no such
+flag. The plugin does not infer fallback from a different configured model,
+provider, alias, or model override. Missing usage state, missing run identity,
+or a cached output from another run means the marker stays hidden. A delayed
+reply hook cannot mark a newer run's snapshot as fallback.
+
+Remaining differences:
+
+- CLI progress messages sent before `llm_output` use the previous completed
+  output in the same session. A fresh session has no context numbers yet.
+- Isolated cron progress with a known run mapping has no numbers until that
+  run produces output; it never borrows numbers from the destination.
+  **The installed direct cron path normally has no runId**, so the allowed
+  compatibility lookup can still display the destination's previous numbers.
+  It is not possible to promise that all cron progress is context-free in
+  this build without removing that compatibility behavior or changing the host.
+- Final cron announce normally has the same missing-runId limitation. When
+  a sending context does provide a mapped runId, its execution session's
+  completed output is used; otherwise the plugin cannot recover it reliably.
+- The marker is not predicted during execution. Progress can carry the
+  previous snapshot's already-confirmed marker; a fresh output has none until
+  matching final-reply usage metadata arrives. Cron delivery generally lacks
+  that authoritative metadata, so its fallback status stays unknown.
+- Native usage lines that remain enabled keep the 0.8.0 behavior: they are
+  preserved and quota is joined once. Rendering still requires usable quota
+  data, and the existing message exclusions and channel/account filters apply.
 
 #### Effect on streaming (OpenClaw 2026.10.2)
 

@@ -147,3 +147,128 @@ test("context hook retains channel/account filtering and exclusions", () => {
   assert.equal(hook("hello", cache, { ...config, accounts: ["other"] }), undefined);
   assert.deepEqual(hook("hello\n```js\ncode\n```", cache), { content: `hello\n\`\`\`js\ncode\n\`\`\`\n${joined}` });
 });
+
+test("known runs use only their execution session, even before output exists", () => {
+  const cache = seeded(); // Destination contains an unrelated interactive snapshot.
+  const cron = { runId: "cron-run", sessionKey: "agent:test:cron:job:run:1" };
+  const sending = { ...ctx, runId: cron.runId };
+  cache.rememberRun({}, cron);
+  assert.deepEqual(hook("Scheduled progress", cache, config, sending), { content: "Scheduled progress\n-# Claude 92%" });
+  cache.record({ ...output, contextUsedTokens: 9500 }, cron);
+  const result = hook("Scheduled report", cache, config, sending);
+  assert.equal(result.content, "Scheduled report\n-# 🧠 9.5k/1M 🗜️2% ┃ 🤖 Opus 5.5 | Claude 92%");
+  assert.equal(hook(result.content, cache, config, sending), undefined);
+  assert.deepEqual(hook("Interactive reply", cache), { content: `Interactive reply\n${joined}` });
+  cache.record({ ...output, usage: {} }, cron);
+  assert.deepEqual(hook("No usable output", cache, config, sending), { content: "No usable output\n-# Claude 92%" });
+});
+
+test("unknown or absent runId retains session-key compatibility", () => {
+  const cache = seeded();
+  for (const runId of [undefined, "unknown", ""]) {
+    assert.deepEqual(hook("Report", cache, config, { ...ctx, runId }), { content: `Report\n${joined}` });
+  }
+  assert.equal(cache.forMessage({ runId: "unknown" }), undefined);
+  cache.rememberRun({ runId: "event-run" }, ctx);
+  assert.equal(cache.forMessage({ runId: "event-run" }), cache.get(ctx.sessionKey));
+});
+
+test("progress in the same session can use its previous completed output", () => {
+  const cache = seeded();
+  cache.rememberRun({}, { ...ctx, runId: "next-run" });
+  assert.deepEqual(hook("Progress", cache, config, { ...ctx, runId: "next-run" }), { content: `Progress\n${joined}` });
+});
+
+test("llm_output also records run attribution when llm_input was unavailable", () => {
+  const cache = seeded();
+  cache.record({ ...output, runId: "output-run", contextUsedTokens: 1000 }, { sessionKey: "source" });
+  assert.equal(cache.forMessage({ ...ctx, runId: "output-run" }).used, 1000);
+  cache.rememberRun({ runId: "no-session" }, {});
+  assert.equal(cache.forMessage({ ...ctx, runId: "no-session" }).used, 272_000);
+});
+
+test("run mappings are bounded independently of the session cache", () => {
+  const cache = seeded();
+  cache.record({ ...output, contextUsedTokens: 1000 }, { sessionKey: "source" });
+  for (let i = 0; i < 500; i++) cache.rememberRun({}, { runId: `r${i}`, sessionKey: "source" });
+  cache.rememberRun({}, { runId: "r0", sessionKey: "source" });
+  cache.rememberRun({}, { runId: "r500", sessionKey: "source" });
+  assert.equal(cache.forMessage({ ...ctx, runId: "r1" }).used, 272_000, "evicted mapping uses compatibility lookup");
+  assert.equal(cache.forMessage({ ...ctx, runId: "r0" }).used, 1000);
+  assert.equal(cache.forMessage({ ...ctx, runId: "r500" }).used, 1000);
+});
+
+test("run mappings expire after 24 hours without read-based extension", () => {
+  let now = 0;
+  const cache = createContextCache({ now: () => now });
+  cache.rememberRun({}, { runId: "run", sessionKey: "source" });
+  now = 86_400_000 - 1;
+  cache.record(output, ctx);
+  assert.equal(cache.forMessage({ ...ctx, runId: "run" }), undefined);
+  now++;
+  assert.equal(cache.forMessage({ ...ctx, runId: "run" }).used, 272_000);
+});
+
+test("expired execution usage never falls back to the destination while its mapping exists", () => {
+  let now = 0;
+  const cache = createContextCache({ now: () => now });
+  cache.record(output, { sessionKey: "source" });
+  now = 1;
+  cache.rememberRun({}, { runId: "run", sessionKey: "source" });
+  now = 86_400_000;
+  cache.record(output, ctx);
+  assert.equal(cache.forMessage({ ...ctx, runId: "run" }), undefined);
+});
+
+test("fallback uses authoritative reply usage for the exact output run", () => {
+  const cache = createContextCache();
+  const source = { ...ctx, runId: "r1" };
+  const footer = { ...config.context, fallbackText: " 🔁Fallback model" };
+  cache.record({ ...output, fallbackUsed: true, model: "alternative" }, source);
+  assert.ok(!renderContext(cache.get(ctx.sessionKey), footer).includes("🔁"), "llm_output has no verified fallback field");
+  cache.recordFallback({ runId: "r1", usageState: { fallbackUsed: true } }, {});
+  assert.ok(renderContext(cache.get(ctx.sessionKey), footer).endsWith("alternative 🔁Fallback model"));
+  assert.ok(!renderContext(cache.get(ctx.sessionKey)).includes("🔁"), "fallbackText defaults to empty");
+  cache.recordFallback({ runId: "r1", usageState: { fallbackUsed: false } }, {});
+  assert.ok(!renderContext(cache.get(ctx.sessionKey), footer).includes("🔁"));
+  cache.record(output, { ...source, runId: "r2" });
+  cache.recordFallback({ runId: "r1", usageState: { fallbackUsed: true } }, {});
+  assert.equal(cache.get(ctx.sessionKey).fallbackUsed, undefined, "late metadata must not mark a newer run");
+});
+
+test("unmatched or uncertain fallback metadata never produces a marker", () => {
+  const cache = createContextCache();
+  cache.record(output, { ...ctx, runId: "run" });
+  for (const [event, hookCtx] of [
+    [{ runId: "unknown", usageState: { fallbackUsed: true } }, {}],
+    [{ runId: "run", usageState: { fallbackUsed: true } }, { runId: "different" }],
+    [{ runId: "run", usageState: { fallbackUsed: "true" } }, {}],
+    [{ runId: "run", usageState: { requested: "primary", resolvedRef: "alternative" } }, {}],
+    [{ usageState: { fallbackUsed: true } }, {}],
+  ]) cache.recordFallback(event, hookCtx);
+  assert.equal(cache.get(ctx.sessionKey).fallbackUsed, undefined);
+});
+
+test("fallback placeholders are literal, optional, and recognised on reapplication", () => {
+  const entry = { ...seeded().get(ctx.sessionKey), fallbackUsed: true };
+  const custom = { template: "{fallback} [{model}] {used}/{window} {pct}%", fallbackText: "🔁 [fallback]+", modelLabels: config.context.modelLabels };
+  const line = renderContext(entry, custom);
+  assert.equal(line, "-# 🔁 [fallback]+ [Opus 5.5] 272k/1M 68%");
+  assert.ok(contextPattern(custom).test(line));
+  assert.ok(contextPattern(custom).test(renderContext({ ...entry, fallbackUsed: false }, custom)));
+});
+
+test("plugin-owned final reply has one context line joined to battery quota, with or without native usage", () => {
+  const cache = seeded();
+  const battery = { ...running, renderWith: () => "-# 🔋 Claude 92%" };
+  const footer = { ...config, template: "-# 🔋 {items}", context: { ...config.context, fallbackText: " 🔁Fallback model" } };
+  const apply = (content) => footerHook(battery, footer, { content }, ctx, cache);
+  const expected = `Final reply\n${contextLine} | 🔋 Claude 92%`;
+  assert.deepEqual(apply("Final reply"), { content: expected });
+  assert.equal(apply(expected), undefined);
+  assert.equal(expected.match(/-# 🧠/g).length, 1);
+  assert.equal(expected.match(/🔋/g).length, 1);
+  const native = "-# 🧠 273k/1M 🗜️68% ┃ 🤖 Native model";
+  assert.deepEqual(apply(`Final reply\n${native}`), { content: `Final reply\n${native} | 🔋 Claude 92%` });
+  assert.equal(apply(`Final reply\n${native} | 🔋 Claude 92%`), undefined);
+});

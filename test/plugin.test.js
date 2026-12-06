@@ -95,11 +95,11 @@ test("hooks are registered only as configured; nothing outside full registration
   for (const footer of [{ context: { enabled: true } }, { enabled: false, context: { enabled: true } }, { enabled: true, context: { enabled: false } }]) {
     const api = fakeApi({ footer }, "/x");
     plugin.register(api.api);
-    assert.equal(api.hooks.llm_output, undefined);
+    for (const name of ["llm_input", "llm_output", "reply_payload_sending"]) assert.equal(api.hooks[name], undefined);
   }
   const context = fakeApi({ footer: { enabled: true, context: { enabled: true } } }, "/x");
   plugin.register(context.api);
-  assert.equal(typeof context.hooks.llm_output, "function");
+  for (const name of ["llm_input", "llm_output", "reply_payload_sending"]) assert.equal(typeof context.hooks[name], "function");
   const disc = fakeApi({}, "/x");
   disc.api.registrationMode = "tool-discovery";
   plugin.register(disc.api);
@@ -126,7 +126,8 @@ test("config defaults", () => {
   assert.equal(c.items, "auto");
   assert.equal(c.footer.enabled, false);
   assert.equal(c.footer.context.enabled, false);
-  assert.equal(resolvePluginConfig({ footer: { context: { enabled: true } } }, { stateDir: "/s" }).footer.context.template, "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}");
+  assert.equal(c.footer.context.fallbackText, "");
+  assert.equal(resolvePluginConfig({ footer: { context: { enabled: true } } }, { stateDir: "/s" }).footer.context.template, "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}{fallback}");
   assert.equal(c.statusFile, "/s/quota-presence/status.json");
   assert.equal(resolvePluginConfig({ statusFile: "/elsewhere/s.json" }, { stateDir: "/s" }).statusFile, "/elsewhere/s.json");
   assert.equal(c.agy.lockFile, "/s/quota-presence/agy.lock");
@@ -164,6 +165,8 @@ test("the manifest's configSchema covers every config key", async () => {
   assert.equal(contextSchema.additionalProperties, false);
   assert.equal(contextSchema.properties.enabled.default, false);
   assert.equal(contextSchema.properties.template.default, DEFAULTS.footer.context.template);
+  assert.equal(contextSchema.properties.fallbackText.default, "");
+  assert.equal(contextSchema.properties.fallbackText.type, "string");
   for (const k of ["modelLabels", "windowLabels"]) assert.deepEqual(contextSchema.properties[k].additionalProperties, { type: "string" });
   for (const k of [...Object.keys(DEFAULTS.claudeCode), "credentialsFile"]) assert.ok(k in props.claudeCode.properties, `claudeCode.${k}`);
   assert.ok("markStaleAfterMs" in props);
@@ -176,16 +179,29 @@ test("registered llm_output feeds the message_sending hook for the same session 
   const w = world();
   const { api, services, hooks } = fakeApi({
     agy: { command: w.agy }, usage: { enabled: false }, startDelayMs: 0,
-    footer: { enabled: true, joinAfter: "^-# 🧠", context: { enabled: true } },
+    footer: { enabled: true, joinAfter: "^-# 🧠", context: { enabled: true, fallbackText: " 🔁Fallback model" } },
   }, w.dir);
   plugin.register(api);
   t.after(async () => { await services[0].stop(); fs.rmSync(w.dir, { recursive: true, force: true }); });
   await services[0].start({});
   await waitFor(() => fs.existsSync(path.join(w.dir, "quota-presence", "status.json")));
-  const ctx = { channelId: "discord", sessionKey: "agent:test:session" };
+  const ctx = { channelId: "discord", sessionKey: "agent:test:session", runId: "interactive-run" };
+  assert.equal(hooks.llm_input({}, ctx), undefined);
   hooks.llm_output({ model: "test-model", contextTokenBudget: 400_000, usage: { input: 9500 } }, ctx);
   const result = hooks.message_sending({ content: "Progress" }, ctx);
   assert.match(result.content, /^Progress\n-# 🧠 9\.5k\/400k 🗜️2% ┃ 🤖 test-model \| /);
   assert.equal(hooks.message_sending({ content: result.content }, ctx), undefined);
-  assert.ok(!hooks.message_sending({ content: "Progress" }, { ...ctx, sessionKey: "other" }).content.includes("🧠"));
+  assert.ok(!hooks.message_sending({ content: "Progress" }, { channelId: "discord", sessionKey: "other" }).content.includes("🧠"));
+  assert.equal(hooks.reply_payload_sending({ runId: ctx.runId, usageState: { fallbackUsed: true } }, ctx), undefined);
+  const final = hooks.message_sending({ content: "Final reply" }, ctx);
+  assert.match(final.content, /test-model 🔁Fallback model \| /);
+  assert.equal(hooks.message_sending({ content: final.content }, ctx), undefined);
+  const cron = { sessionKey: "agent:test:cron:job:run:1", runId: "cron-run" };
+  hooks.llm_input({}, cron);
+  const cronSend = { ...ctx, runId: cron.runId };
+  assert.ok(!hooks.message_sending({ content: "Scheduled progress" }, cronSend).content.includes("🧠"));
+  hooks.llm_output({ model: "cron-model", contextTokenBudget: 400_000, usage: { input: 1000 } }, cron);
+  const report = hooks.message_sending({ content: "Scheduled report" }, cronSend);
+  assert.match(report.content, /🧠 1\.0k\/400k 🗜️0% ┃ 🤖 cron-model \| /);
+  assert.equal(hooks.message_sending({ content: report.content }, cronSend), undefined);
 });

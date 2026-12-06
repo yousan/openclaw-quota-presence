@@ -29,9 +29,14 @@ export default {
     if (api.registrationMode && api.registrationMode !== "full") return;
     const pc = api.pluginConfig || {};
     let running = null;
-    // Like agent_end, llm_output requires hooks.allowConversationAccess.
+    // Like agent_end, the LLM hooks require hooks.allowConversationAccess.
     const contexts = pc.footer?.enabled && pc.footer?.context?.enabled ? createContextCache() : undefined;
-    if (contexts) api.on?.("llm_output", (event, ctx) => contexts.record(event, ctx));
+    if (contexts) {
+      api.on?.("llm_input", (event, ctx) => { contexts.rememberRun(event, ctx); });
+      api.on?.("llm_output", (event, ctx) => contexts.record(event, ctx));
+      // Observe authoritative fallback metadata; message_sending still owns rendering.
+      api.on?.("reply_payload_sending", (event, ctx) => contexts.recordFallback(event, ctx));
+    }
 
     api.registerService({
       id: PLUGIN_ID,
@@ -90,7 +95,7 @@ export function footerHook(running, footer = {}, event, ctx, contexts) {
   const display = { ...running.config, ...opts };
   // footer.joinAfter: put the line at the end of a matching last line (e.g. OpenClaw's /usage line).
   const join = footerJoin({ ...display, joinAfter: footer.joinAfter, joinSeparator: footer.joinSeparator });
-  const entry = footer.context?.enabled ? contexts?.get(ctx?.sessionKey) : undefined;
+  const entry = footer.context?.enabled ? contexts?.forMessage(ctx) : undefined;
   const context = entry ? { line: renderContext(entry, footer.context), pattern: contextPattern(footer.context) } : undefined;
   const content = applyFooter(event?.content, running.renderWith(opts), footerPattern(display), join, context);
   return content === undefined ? undefined : { content };
