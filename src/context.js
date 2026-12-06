@@ -2,24 +2,43 @@
 import { fill } from "./format.js";
 import { templatePattern } from "./footer.js";
 
-export const DEFAULT_CONTEXT_TEMPLATE = "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}";
+export const DEFAULT_CONTEXT_TEMPLATE = "🧠 {used}/{window} 🗜️{pct}% ┃ 🤖 {model}{fallback}";
 const MAX_SESSIONS = 500;
 const MAX_AGE_MS = 24 * 60 * 60_000;
 const positive = (n) => Number.isFinite(n) && n > 0;
+const hasKey = (value) => typeof value === "string" && value.trim().length > 0;
 
 export function createContextCache({ now = Date.now } = {}) {
   const entries = new Map();
+  const runs = new Map();
   function prune(at) {
-    for (const [key, entry] of entries) {
-      if (at - entry.at >= MAX_AGE_MS) entries.delete(key);
+    for (const map of [entries, runs]) {
+      for (const [key, entry] of map) {
+        if (at - entry.at >= MAX_AGE_MS) map.delete(key);
+      }
     }
   }
+  function put(map, key, entry) {
+    map.delete(key);
+    map.set(key, entry);
+    while (map.size > MAX_SESSIONS) map.delete(map.keys().next().value);
+  }
+  function rememberRun(event, ctx) {
+    const at = now();
+    prune(at);
+    const runId = ctx?.runId ?? event?.runId;
+    if (!hasKey(runId) || !hasKey(ctx?.sessionKey)) return;
+    put(runs, runId, { sessionKey: ctx.sessionKey, at });
+    return runId;
+  }
   return {
+    // llm_input runs before CLI execution, including its message-tool sends.
+    rememberRun,
     record(event, ctx) {
       const at = now();
-      prune(at);
+      const runId = rememberRun(event, ctx);
       const key = ctx?.sessionKey;
-      if (typeof key !== "string" || !key.trim()) return;
+      if (!hasKey(key)) return;
       const usage = event?.usage ?? {};
       const promptTotal = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
       // OpenClaw's buildUsageContract: prefer an explicit context count,
@@ -30,17 +49,34 @@ export function createContextCache({ now = Date.now } = {}) {
         entries.delete(key); // Do not attribute a previous model's numbers to this output.
         return;
       }
-      entries.delete(key);
-      entries.set(key, {
+      put(entries, key, {
         used, budget,
         windowTokens: positive(event.contextWindowReferenceTokens) ? event.contextWindowReferenceTokens : budget,
         model: event.model, at,
+        ...(runId ? { runId } : {}),
       });
-      while (entries.size > MAX_SESSIONS) entries.delete(entries.keys().next().value);
     },
     get(key) {
       prune(now());
       return entries.get(key);
+    },
+    forMessage(ctx) {
+      prune(now());
+      const run = runs.get(ctx?.runId);
+      // A known run owns attribution even when its session has no output yet.
+      // Never use the destination's cached usage to fill that gap.
+      return entries.get(run ? run.sessionKey : ctx?.sessionKey);
+    },
+    recordFallback(event, ctx) {
+      prune(now());
+      const runId = event?.runId ?? ctx?.runId;
+      if (event?.runId && ctx?.runId && event.runId !== ctx.runId) return;
+      const run = runs.get(runId);
+      const entry = run && entries.get(run.sessionKey);
+      // Only the authoritative final-reply usage state proves fallback.
+      // Do not mark an earlier/later output sharing the same session.
+      if (!entry || entry.runId !== runId || typeof event?.usageState?.fallbackUsed !== "boolean") return;
+      entry.fallbackUsed = event.usageState.fallbackUsed;
     },
   };
 }
@@ -65,6 +101,7 @@ export function renderContext(entry, config = {}) {
     window: label(config.windowLabels, windowNumber(entry.windowTokens)),
     pct: Math.round(entry.used / entry.budget * 100),
     model: label(config.modelLabels, entry.model),
+    fallback: entry.fallbackUsed === true ? config.fallbackText ?? "" : "",
   })}`;
 }
 
@@ -74,5 +111,6 @@ export function contextPattern(config = {}) {
     window: "[^\\r\\n]*?",
     pct: "\\d+",
     model: "[^\\r\\n]*?",
+    fallback: "[^\\r\\n]*?",
   });
 }

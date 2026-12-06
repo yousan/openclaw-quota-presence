@@ -28,7 +28,7 @@ export const DEFAULTS = {
   claudeCode: { enabled: false, timeoutMs: 10_000 },
   footer: {
     enabled: false, template: "-# {items}", channels: ["discord"],
-    context: { enabled: false, template: DEFAULT_CONTEXT_TEMPLATE, modelLabels: {}, windowLabels: {} },
+    context: { enabled: false, template: DEFAULT_CONTEXT_TEMPLATE, modelLabels: {}, windowLabels: {}, fallbackText: "" },
   },
 };
 
