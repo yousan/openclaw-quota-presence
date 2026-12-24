@@ -26,6 +26,8 @@ export const DEFAULTS = {
   usage: { enabled: true, timeoutMs: 10_000 },
   // Off unless asked for: it reads Claude Code's login (see src/claude.js).
   claudeCode: { enabled: false, timeoutMs: 10_000 },
+  // Off unless asked for: needs a base template and messages.usageTemplate.
+  usageTemplate: { enabled: false },
   footer: {
     enabled: false, template: "-# {items}", channels: ["discord"],
     context: { enabled: false, template: DEFAULT_CONTEXT_TEMPLATE, modelLabels: {}, windowLabels: {}, fallbackText: "" },
@@ -43,6 +45,7 @@ export function resolvePluginConfig(pc = {}, { stateDir } = {}) {
     agy: { ...DEFAULTS.agy, ...(pc.agy || {}) },
     usage: { ...DEFAULTS.usage, ...(pc.usage || {}) },
     claudeCode: { ...DEFAULTS.claudeCode, ...(pc.claudeCode || {}) },
+    usageTemplate: { ...DEFAULTS.usageTemplate, ...(pc.usageTemplate || {}) },
     footer: {
       ...DEFAULTS.footer, ...(pc.footer || {}),
       context: { ...DEFAULTS.footer.context, ...(pc.footer?.context || {}) },
@@ -58,6 +61,9 @@ export function resolvePluginConfig(pc = {}, { stateDir } = {}) {
   if (c.usage.module) c.usage.module = expand(c.usage.module);
   if (c.claudeCode.credentialsFile) c.claudeCode.credentialsFile = expand(c.claudeCode.credentialsFile);
   c.statusFile = expand(c.statusFile) || path.join(stateDir, "quota-presence", "status.json");
+  c.usageTemplate.base = expand(c.usageTemplate.base);
+  c.usageTemplate.output = expand(c.usageTemplate.output) || path.join(stateDir, "quota-presence", "usage-footer.json");
+  if (!c.usageTemplate.base) c.usageTemplate.enabled = false;
   return c;
 }
 

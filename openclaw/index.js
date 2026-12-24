@@ -16,6 +16,7 @@ import { loadUsageFunction } from "../src/host.js";
 import { normalizeUsageSummary, usageSummaryErrors } from "../src/quota.js";
 import { createQuotaPresence } from "../src/service.js";
 import { writeStatusFile } from "../src/statusfile.js";
+import { writeUsageTemplate } from "../src/usagetemplate.js";
 import { resolvePluginConfig } from "./config.js";
 
 export const PLUGIN_ID = "quota-presence";
@@ -52,7 +53,10 @@ export default {
         running = createQuotaPresence({
           config,
           sources: createSources(api, ctx, config),
-          publish: (status) => writeStatusFile(config.statusFile, status),
+          publish: (status) => {
+            writeStatusFile(config.statusFile, status);
+            publishUsageTemplate(running, config, pc.footer, log);
+          },
           log,
         });
         running.start();
@@ -99,6 +103,24 @@ export function footerHook(running, footer = {}, event, ctx, contexts) {
   const context = entry ? { line: renderContext(entry, footer.context), pattern: contextPattern(footer.context) } : undefined;
   const content = applyFooter(event?.content, running.renderWith(opts), footerPattern(display), join, context);
   return content === undefined ? undefined : { content };
+}
+
+/**
+ * usageTemplate: the footer's line, written into OpenClaw's own /usage template.
+ * Uses the footer's display keys; footer.enabled stays off. A bad base file is
+ * logged and leaves the last output in place.
+ */
+export function publishUsageTemplate(running, config, footer = {}, log) {
+  if (!running || !config.usageTemplate.enabled) return false;
+  const line = running.renderWith({
+    ...footerDisplay(footer), template: "{items}", missingTemplate: false, maxLength: footer.maxLength ?? 300,
+  });
+  try {
+    return writeUsageTemplate(config.usageTemplate, line);
+  } catch (e) {
+    log?.warn(`could not write the usage template: ${e?.message ?? e}`);
+    return false;
+  }
 }
 
 // Display keys the footer can set for itself; any it leaves out come from the
