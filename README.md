@@ -204,6 +204,7 @@ constants (`STATUS`, `REAPPLY_MS`, …) are at the top of the file.
 | `usage` | `{ enabled: true, timeoutMs: 10000 }` | also `providers` (only these), `agentDir`, `module` (path to the dist chunk, if it cannot be found) |
 | `claudeCode` | `{ enabled: false, timeoutMs: 10000 }` | the plan usage of Claude Code's login, group `claude-code`; also `credentialsFile`. See [above](#claude-codes-login-claude-code) |
 | `footer` | `{ enabled: false, template: "-# {items}", channels: ["discord"], maxLength: 300 }` | add the status as a small line under each reply; **turns off Discord's streamed preview**. Can have its own display keys. See below |
+| `usageTemplate` | `{ enabled: false }` | put the line into OpenClaw's own `/usage` footer instead; **keeps Discord's streamed preview**. Needs `base`; also `output` (`<state>/quota-presence/usage-footer.json`). See [below](#quota-in-openclaws-own-usage-footer-0100) |
 
 ### Examples
 
@@ -502,12 +503,60 @@ So while the footer is on, **for every Discord reply of that Gateway**:
   the custom status are the same.
 
 The two hooks that can change a reply's text are exactly the two that turn the
-preview off, so there is no supported way to have both. The alternatives were
-rejected: editing each reply again after it is sent marks every reply
-"(edited)" and doubles the Discord calls; rewriting the transcript feeds the
-line back to the model; patching or forking `@openclaw/discord` is out of scope.
-So the footer stays opt-in and the trade-off is yours.
-`footer.enabled: false` (and a reload) brings the preview back.
+preview off, so the footer hook cannot have both. `footer.enabled: false` (and
+a reload) brings the preview back. To keep the numbers under the reply as well,
+use `usageTemplate`.
+
+With the Claude CLI runtime the missing preview has a second effect
+(OpenClaw 2026.12.12): the short notes the model writes before each tool call
+have nowhere to go, so they all arrive at the top of the final reply.
+
+#### Quota in OpenClaw's own usage footer (0.10.0)
+
+OpenClaw can add a footer to its replies itself (`messages.responseUsage:
+"full"`), rendered from a template file that it watches
+(`messages.usageTemplate`). With `usageTemplate` on, the plugin writes that file
+from your base template, with the footer's line in place of `{quota}`. It
+registers no send hook, so the preview stays on.
+
+`~/usage-footer.base.json`:
+
+```json
+{
+  "schema": "openclaw.usageBar.v1",
+  "output": {
+    "sep": "",
+    "surfaces": {
+      "discord": [
+        { "text": "-# 🧠 {context.used_tokens|num|?} ┃ 🤖 {model.display_name}" },
+        { "map": "agentId", "cases": { "main": " ┃ 🔋 {quota}" } }
+      ]
+    }
+  }
+}
+```
+
+```json5
+{
+  messages: {
+    responseUsage: { discord: "full" },
+    usageTemplate: "~/.openclaw/quota-presence/usage-footer.json", // the output
+  },
+  plugins: { entries: { "quota-presence": { config: {
+    usageTemplate: { enabled: true, base: "~/usage-footer.base.json" },
+    footer: { enabled: false, separator: " · " }, // display keys are still used
+  } } } },
+}
+```
+
+- The file is rewritten on each refresh, and only when the line changed. A
+  change to the base file shows up at the next refresh.
+- With no numbers (nothing fetched yet, or all of them stale), a string that
+  contains `{quota}` becomes empty, so keep the separator in the same string.
+- Use a `map` on `agentId`, as above, when only some agents should show it.
+- OpenClaw adds this footer to final replies in a conversation only. Messages
+  sent with the `message` tool or by a cron job do not get it; `footer` does
+  cover those, at the cost of the preview.
 
 ## How it works / limitations
 

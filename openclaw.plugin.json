@@ -2,7 +2,7 @@
   "id": "quota-presence",
   "name": "Quota Presence",
   "description": "Writes how much quota is left on each AI provider as one status line (status.json) for the bot's Discord custom status. Reads agy /usage, OpenClaw's provider usage and, if enabled, Claude Code's own plan usage; no model calls.",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "categories": [
     "data-analytics",
     "infrastructure"
@@ -117,6 +117,11 @@
     "statusFile": {
       "label": "Status file",
       "help": "Where the line is written ({ text, items, updatedAt }). Default <state dir>/quota-presence/status.json. automation/set-presence.js reads it and sets the Discord custom status.",
+      "advanced": true
+    },
+    "usageTemplate": {
+      "label": "Quota in OpenClaw's /usage footer",
+      "help": "{ enabled, base, output }. Writes output from the base usage template with {quota} replaced by the footer's line; point messages.usageTemplate at output. Uses footer's display keys. Unlike footer.enabled, it registers no send hook, so Discord's live preview stays on. Off by default.",
       "advanced": true
     }
   },
@@ -458,6 +463,23 @@
             "type": "integer",
             "minimum": 1000,
             "maximum": 60000
+          }
+        }
+      },
+      "usageTemplate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "base": {
+            "type": "string",
+            "description": "An openclaw.usageBar.v1 template with {quota} where the line goes."
+          },
+          "output": {
+            "type": "string",
+            "description": "The file messages.usageTemplate points at. Default <state dir>/quota-presence/usage-footer.json."
           }
         }
       }
